@@ -2,6 +2,14 @@ from dataclasses import dataclass
 from typing import List
 
 @dataclass
+class DayAheadGridDriverOutput:
+    power_limit_plan_DA : str | None = None
+    mandated_min_power_draw_DA : str | None = None
+    carbon_intensity_plan_DA : str | None = None
+
+@dataclass
 class PlantDispatchOutput:
     actual_power_w : float | None = None
+    actual_power_limit_ID : float | None = None
+    actual_carbon_intensity_ID : float | None = None
 

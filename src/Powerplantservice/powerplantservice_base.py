@@ -14,14 +14,45 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
         self.esdl_obj_mapping : dict[EsdlId, PowerPlant]= {}
 
         
+        # Calculation: day_ahead_grid_driver
+        self.day_ahead_grid_driver_period_seconds = 86400
+        day_ahead_grid_driver_inputs = [
+        
+        ]
+        day_ahead_grid_driver_outputs = [
+        
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="power_limit_plan_DA",
+                                    output_unit="JSON", 
+                                    data_type=h.HelicsDataType.STRING),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="mandated_min_power_draw_DA",
+                                    output_unit="JSON", 
+                                    data_type=h.HelicsDataType.STRING),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="carbon_intensity_plan_DA",
+                                    output_unit="JSON", 
+                                    data_type=h.HelicsDataType.STRING),
+        ]
+        day_ahead_grid_driver_information = HelicsCalculationInformation(
+            time_period_in_seconds=86400,
+            offset=0, 
+            uninterruptible=False, 
+            wait_for_current_time_update=False, 
+            terminate_on_error=True, 
+            calculation_name="day_ahead_grid_driver", 
+            inputs=day_ahead_grid_driver_inputs, 
+            outputs=day_ahead_grid_driver_outputs, 
+            calculation_function=self.day_ahead_grid_driver
+        )
+        self.add_calculation(day_ahead_grid_driver_information)
         # Calculation: plant_dispatch
         self.plant_dispatch_period_seconds = 900
         plant_dispatch_inputs = [
         
-            SubscriptionDescription(esdl_type="ElectricityNetwork", 
-                                    input_name="network_power_allocation_w", 
-                                    input_unit="W", 
-                                    input_type=h.HelicsDataType.DOUBLE),
         ]
         plant_dispatch_outputs = [
         
@@ -29,6 +60,16 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
                                     esdl_type="PowerPlant",
                                     output_name="actual_power_w",
                                     output_unit="W", 
+                                    data_type=h.HelicsDataType.DOUBLE),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="actual_power_limit_ID",
+                                    output_unit="W", 
+                                    data_type=h.HelicsDataType.DOUBLE),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="actual_carbon_intensity_ID",
+                                    output_unit="gCO2/kWh", 
                                     data_type=h.HelicsDataType.DOUBLE),
         ]
         plant_dispatch_information = HelicsCalculationInformation(
@@ -50,6 +91,9 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
             if hasattr(esdl_obj, "id"):
                 self.esdl_obj_mapping[esdl_obj.id] = esdl_obj
 
+    
+    def day_ahead_grid_driver(self, param_dict : dict, simulation_time : datetime, time_step_number : TimeStepInformation, esdl_id : EsdlId, energy_system : EnergySystem):
+        pass
     
     def plant_dispatch(self, param_dict : dict, simulation_time : datetime, time_step_number : TimeStepInformation, esdl_id : EsdlId, energy_system : EnergySystem):
         pass

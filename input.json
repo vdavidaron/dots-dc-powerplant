@@ -1,20 +1,47 @@
 {
     "name": "PowerPlantService",
     "esdl_type": "PowerPlant",
-    "description": "Simulates a power plant or grid connection acting as a dispatchable source/sink.",
+    "description": "Simulates external grid constraints and day-ahead signals.",
     "relevant_links": [],
     "calculations": [
         {
+            "name": "day_ahead_grid_driver",
+            "description": "Publishes 24-hour DA plans once a day.",
+            "time_period_in_seconds": 86400,
+            "offset_in_seconds": 0,
+            "inputs": [],
+            "outputs": [
+                {
+                    "name": "power_limit_plan_DA",
+                    "data_type": "STRING",
+                    "description": "JSON array of max limits.",
+                    "unit": "JSON"
+                },
+                {
+                    "name": "mandated_min_power_draw_DA",
+                    "data_type": "STRING",
+                    "description": "JSON array of mandated power draws.",
+                    "unit": "JSON"
+                },
+                {
+                    "name": "carbon_intensity_plan_DA",
+                    "data_type": "STRING",
+                    "description": "JSON array of expected carbon intensity.",
+                    "unit": "JSON"
+                }
+            ]
+        },
+        {
             "name": "plant_dispatch",
-            "description": "Calculates actual power supplied/absorbed based on network requests and capacity limits.",
+            "description": "Calculates real-time power limits and current carbon intensity. Calculates actual power supplied/absorbed based on network requests and capacity limits.",
             "time_period_in_seconds": 900,
             "offset_in_seconds": 0,
             "inputs": [
                 {
-                    "name": "network_power_allocation_w",
+                    "name": "grid_allocation_w",
                     "esdl_type": "ElectricityNetwork",
                     "data_type": "DOUBLE",
-                    "description": "Requested power from the network balancer",
+                    "description": "Requested power from the EMS",
                     "unit": "W"
                 }
             ],
@@ -24,6 +51,18 @@
                     "data_type": "DOUBLE",
                     "description": "The actual power supplied (positive) or absorbed (negative)",
                     "unit": "W"
+                },
+                {
+                    "name": "actual_power_limit_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current hard limit of grid import.",
+                    "unit": "W"
+                },
+                {
+                    "name": "actual_carbon_intensity_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current carbon intensity of the grid.",
+                    "unit": "gCO2/kWh"
                 }
             ]
         }
