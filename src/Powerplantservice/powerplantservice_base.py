@@ -52,7 +52,7 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
         # Calculation: plant_dispatch
         self.plant_dispatch_period_seconds = 900
         plant_dispatch_inputs = [
-        
+            SubscriptionDescription(esdl_type="ElectricityNetwork", input_name="grid_allocation_w", input_unit="W", input_type=h.HelicsDataType.DOUBLE),
         ]
         plant_dispatch_outputs = [
         
