@@ -28,6 +28,12 @@ class Powerplantservice(PowerplantserviceBase):
         self.manual_subs = {}
         self._manual_subs_registered = False
 
+        # --- FIX: Set offset for day_ahead_grid_driver to run at t=1 ---
+        for calc in self.calculations:
+            if calc.helics_value_federate_info.calculation_name == "day_ahead_grid_driver":
+                calc.helics_value_federate_info.offset = 1
+                LOGGER.info("Adjusted day_ahead_grid_driver offset to 1s for early publication.")
+
     def init_calculation_service(self, energy_system: esdl.EnergySystem):
         super().init_calculation_service(energy_system)
         LOGGER.info("Initializing Transformer Grid Monitor (Realistic v2.1)...")
