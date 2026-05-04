@@ -74,10 +74,7 @@ class TestPowerPlantService(unittest.TestCase):
         if Powerplantservice is None:
             self.fail("PowerPlantService could not be imported. Fix your import statements first!")
 
-        # Inject the mock configuration
-        CalculationServiceHelperFunctions.get_simulator_configuration_from_environment = mock_simulator_environment
-
-        # Load your actual ESDL file
+        # Load your actual ESDL file first to get IDs
         self.esh = EnergySystemHandler()
         try:
             # Look for the ESDL file in the simulation directory
@@ -86,6 +83,34 @@ class TestPowerPlantService(unittest.TestCase):
             self.energy_system = self.esh.get_energy_system()
         except Exception as e:
             self.fail(f"Could not load ESDL file from {esdl_path}: {e}")
+
+        # Dynamically find all PowerPlant IDs
+        from esdl import esdl as esdl_types
+        plants = [obj.id for obj in self.energy_system.eAllContents() if isinstance(obj, esdl_types.PowerPlant)]
+        if not plants:
+            self.fail("No PowerPlant assets found in the test ESDL!")
+        self.test_esdl_id = plants[0]
+
+        # Inject the mock configuration with dynamic IDs
+        def dynamic_mock_config():
+            return SimulatorConfiguration(
+                "PowerPlantService",                 # name
+                plants,                              # esdl_ids
+                "Mock-Transformer-Federate",         # federate_name
+                "127.0.0.1",                         # broker_ip
+                BROKER_TEST_PORT,                    # broker_port
+                "local-test-sim",                    # simulation_id
+                SIMULATION_DURATION_IN_SECONDS,      # simulation_duration
+                START_DATE_TIME,                     # calculation_start_datetime
+                "localhost",                         # influxdb_host
+                "8086",                              # influxdb_port
+                "admin",                             # influxdb_username
+                "admin",                             # influxdb_password
+                "GO-e",                              # influxdb_database_name
+                h.HelicsLogLevel.DEBUG,              # log_level
+                ["PowerPlant"]                       # registered_esdl_classes
+            )
+        CalculationServiceHelperFunctions.get_simulator_configuration_from_environment = dynamic_mock_config
 
         # K8s Env Vars for InfluxDB
         os.environ['INFLUXDB_HOST'] = 'localhost'
@@ -103,12 +128,12 @@ class TestPowerPlantService(unittest.TestCase):
 
     def test_2_prefetch_logic(self):
         """Tests if the database read attempts to execute without crashing."""
-        # Mock InfluxDBClient to avoid needing a live DB for this test if possible,
-        # but let's assume local test DB is okay as per existing setup.
         self.service.init_calculation_service(self.energy_system)
         
         self.assertIsInstance(self.service.background_load_data, dict)
-        print(f"\n✅ Pre-fetch executed. Loaded {len(self.service.background_load_data)} points from DB.")
+        # Now it's a dict of dicts, so we check if the asset entry exists
+        self.assertIn(self.test_esdl_id, self.service.background_load_data)
+        print(f"\n✅ Pre-fetch executed. Initialized storage for {len(self.service.background_load_data)} assets.")
 
     def test_3_physical_clamping_limits(self):
         """Verifies that the requested grid allocation is strictly clamped to transformer limits."""
@@ -124,7 +149,8 @@ class TestPowerPlantService(unittest.TestCase):
         # INJECT FAKE DATA FOR EXACT MATH VERIFICATION
         # ESDL says 75 MW capacity.
         # Let's say background load is currently 25 MW.
-        self.service.background_load_data[current_hour] = 25_000_000.0
+        # Updated to use nested dictionary [esdl_id][timestamp]
+        self.service.background_load_data[self.test_esdl_id][current_hour] = 25_000_000.0
         
         # Available Headroom = 75 - 25 = 50 MW
         # Min limit = -75 - 25 = -100 MW
@@ -134,7 +160,7 @@ class TestPowerPlantService(unittest.TestCase):
             param_dict={"grid_allocation_w": 10_000_000.0},
             simulation_time=test_time,
             time_step_number=mock_time_step,
-            esdl_id=TEST_ESDL_ID,
+            esdl_id=self.test_esdl_id,
             energy_system=self.energy_system
         )
         print(f"Actual power: {output.actual_power_w}")
@@ -145,7 +171,7 @@ class TestPowerPlantService(unittest.TestCase):
             param_dict={"grid_allocation_w": 80_000_000.0},
             simulation_time=test_time,
             time_step_number=mock_time_step,
-            esdl_id=TEST_ESDL_ID,
+            esdl_id=self.test_esdl_id,
             energy_system=self.energy_system
         )
         print(f"Actual power: {output.actual_power_w}")
@@ -156,7 +182,7 @@ class TestPowerPlantService(unittest.TestCase):
             param_dict={"grid_allocation_w": -150_000_000.0},
             simulation_time=test_time,
             time_step_number=mock_time_step,
-            esdl_id=TEST_ESDL_ID,
+            esdl_id=self.test_esdl_id,
             energy_system=self.energy_system
         )
         print(f"Actual power: {output.actual_power_w}")
@@ -166,12 +192,15 @@ class TestPowerPlantService(unittest.TestCase):
     def test_4_day_ahead_grid_driver(self):
         """Verifies the Day-Ahead JSON generation."""
         self.service.init_calculation_service(self.energy_system)
+        
+        # Mock the DB writer to avoid attribute errors in tests
+        self.service.influx_connector.set_time_step_data_point = MagicMock()
         mock_time_step = MagicMock()
 
         test_time = START_DATE_TIME
         out = self.service.day_ahead_grid_driver(
             param_dict={}, simulation_time=test_time, 
-            time_step_number=mock_time_step, esdl_id=TEST_ESDL_ID, energy_system=self.energy_system
+            time_step_number=mock_time_step, esdl_id=self.test_esdl_id, energy_system=self.energy_system
         )
         
         self.assertNotEqual(out.power_limit_plan_DA, "", "DA Power limit plan should NOT be empty")

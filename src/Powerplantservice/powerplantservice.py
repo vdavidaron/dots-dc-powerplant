@@ -18,13 +18,34 @@ from powerplantservice_dataclasses import DayAheadGridDriverOutput, PlantDispatc
 
 LOGGER = logging.getLogger(__name__)
 
+def _extract_influxdb_profiles(asset):
+    if not hasattr(asset, 'port'): return []
+    profs = []
+    for p in asset.port:
+        if hasattr(p, 'profile'):
+            for prof in p.profile:
+                if prof.eClass.name == 'InfluxDBProfile':
+                    profs.append(prof)
+    return profs
+
+def _parse_filters(filters_str):
+    if not filters_str: return []
+    parsed = []
+    pairs = [p.strip() for p in filters_str.split(' AND ')]
+    for pair in pairs:
+        if '=' in pair:
+            k, v = pair.split('=', 1)
+            parsed.append({"tag": k.strip(), "value": v.strip().strip("'").strip('"')})
+    return parsed
+
 class Powerplantservice(PowerplantserviceBase):
 
     def __init__(self):
         super().__init__()
-        self.background_load_data = {}  # { dt : load_value_in_W }
-        self.carbon_intensity_data = {} # { dt : gCO2eq/kWh }
+        self.background_load_data = {}  # { esdl_id: { dt : load_value_in_W } }
+        self.carbon_intensity_data = {} # { esdl_id: { dt : gCO2eq/kWh } }
         self.plant_parameters = {} 
+        self.name_to_id = {}
         self.manual_subs = {}
         self._manual_subs_registered = False
 
@@ -44,6 +65,7 @@ class Powerplantservice(PowerplantserviceBase):
             capacity_w = 5_000_000.0
             min_load_w = -5_000_000.0
             efficiency = 1.0
+            asset_name = "Unknown Grid Connection"
             
             esdl_plant = self.esdl_obj_mapping.get(esdl_id)
             if esdl_plant is not None:
@@ -55,77 +77,125 @@ class Powerplantservice(PowerplantserviceBase):
                     min_load_w = -capacity_w
                 if getattr(esdl_plant, 'efficiency', 0.0) > 0:
                     efficiency = float(esdl_plant.efficiency)
+                if getattr(esdl_plant, 'name', None):
+                    asset_name = esdl_plant.name
+                    
+            profiles = _extract_influxdb_profiles(esdl_plant) if esdl_plant else []
+            bg_prof = next((p for p in profiles if p.field == 'background_w'), None)
+            carbon_prof = next((p for p in profiles if p.field == 'carbon_intensity'), None)
                     
             self.plant_parameters[esdl_id] = {
                 "capacity_w": capacity_w,
                 "min_load_w": min_load_w,
-                "efficiency": efficiency
+                "efficiency": efficiency,
+                "name": asset_name,
+                "bg_prof": self._parse_profile(bg_prof, asset_name, 'transformer_background', 'background_w'),
+                "carbon_prof": self._parse_profile(carbon_prof, asset_name, 'carbon_intensity', 'carbon_intensity')
             }
-            LOGGER.info(f"[ESDL] Grid {esdl_id}: {capacity_w/1e6:.1f}MW cap, {min_load_w/1e6:.1f}MW min")
-
-        # 2. Setup InfluxDB
-        self.influx_host = os.environ.get('INFLUXDB_HOST', 'influxdb')
-        self.influx_port = int(os.environ.get('INFLUXDB_PORT', 8086))
-        self.read_database = os.environ.get('INFLUXDB_NAME', 'GO-e')
+            self.background_load_data[esdl_id] = {}
+            self.carbon_intensity_data[esdl_id] = {}
+            LOGGER.info(f"[ESDL] Grid {esdl_id} ('{asset_name}'): {capacity_w/1e6:.1f}MW cap, {min_load_w/1e6:.1f}MW min")
+            if bg_prof: LOGGER.info(f"[ESDL Profile] '{asset_name}' (Background) -> host={self.plant_parameters[esdl_id]['bg_prof']['host']}")
+            if carbon_prof: LOGGER.info(f"[ESDL Profile] '{asset_name}' (Carbon) -> host={self.plant_parameters[esdl_id]['carbon_prof']['host']}")
         
-        self._prefetch_transformer_data()
-        self._prefetch_carbon_intensity_data()
+        self._prefetch_data('bg_prof', self.background_load_data)
+        self._prefetch_data('carbon_prof', self.carbon_intensity_data)
         
-        if not self.background_load_data:
+        if not any(self.background_load_data.values()):
             LOGGER.warning("No background load found. Using stochastic model.")
-        if not self.carbon_intensity_data:
+        if not any(self.carbon_intensity_data.values()):
             LOGGER.warning("No carbon intensity data found. Using fallback values.")
 
-    def _prefetch_transformer_data(self):
-        try:
-            client = InfluxDBClient(host=self.influx_host, port=self.influx_port, 
-                                    username=os.environ.get('INFLUXDB_USER', 'admin'), 
-                                    password=os.environ.get('INFLUXDB_PASSWORD', 'admin'), 
-                                    database=self.read_database)
-            result = client.query('SELECT "background_w" FROM "transformer_background"')
-            for point in result.get_points():
-                dt = datetime.fromisoformat(point['time'].replace('Z', '+00:00'))
-                self.background_load_data[dt] = float(point['background_w'])
-        except Exception as e:
-            LOGGER.warning(f"Transformer pre-fetch failed: {e}")
+    def _parse_profile(self, profile, default_name, default_meas, default_field):
+        if profile:
+            return {
+                "host": os.environ.get('INFLUXDB_HOST') or profile.host or 'influxdb',
+                "port": int(os.environ.get('INFLUXDB_PORT') or profile.port or 8086),
+                "db": os.environ.get('INFLUXDB_NAME') or profile.database or 'GO-e',
+                "measurement": profile.measurement,
+                "field": profile.field,
+                "multiplier": float(profile.multiplier) if profile.multiplier is not None else 1.0,
+                "filters": _parse_filters(profile.filters)
+            }
+        else:
+            return {
+                "host": os.environ.get('INFLUXDB_HOST', 'influxdb'),
+                "port": int(os.environ.get('INFLUXDB_PORT', 8086)),
+                "db": os.environ.get('INFLUXDB_NAME', 'GO-e'),
+                "measurement": default_meas,
+                "field": default_field,
+                "multiplier": 1.0,
+                "filters": [{"tag": "name", "value": default_name}]
+            }
 
-    def _prefetch_carbon_intensity_data(self):
-        try:
-            client = InfluxDBClient(host=self.influx_host, port=self.influx_port, 
-                                    username=os.environ.get('INFLUXDB_USER', 'admin'), 
-                                    password=os.environ.get('INFLUXDB_PASSWORD', 'admin'), 
-                                    database=self.read_database)
-            result = client.query('SELECT "carbon_intensity" FROM "carbon_intensity"')
-            for point in result.get_points():
-                dt = datetime.fromisoformat(point['time'].replace('Z', '+00:00'))
-                self.carbon_intensity_data[dt] = float(point['carbon_intensity'])
-            LOGGER.info(f"Pre-fetched {len(self.carbon_intensity_data)} carbon intensity points.")
-        except Exception as e:
-            LOGGER.warning(f"Carbon intensity pre-fetch failed: {e}")
+    def _prefetch_data(self, profile_key, data_dict):
+        start = self.simulator_configuration.start_time
+        if start.tzinfo is None: start = start.replace(tzinfo=timezone.utc)
+        stop = start + timedelta(seconds=self.simulator_configuration.simulation_duration_in_seconds + 86400)
+        start_str = start.strftime('%Y-%m-%dT%H:%M:%SZ')
+        stop_str  = stop.strftime('%Y-%m-%dT%H:%M:%SZ')
 
-    def _get_background_load_w(self, t):
+        clients = {}
+        for esdl_id, props in self.plant_parameters.items():
+            prof = props[profile_key]
+            conn_key = (prof['host'], prof['port'], prof['db'])
+            if conn_key not in clients:
+                try:
+                    clients[conn_key] = InfluxDBClient(
+                        host=prof['host'], port=prof['port'],
+                        username=os.environ.get('INFLUXDB_USER', 'admin'),
+                        password=os.environ.get('INFLUXDB_PASSWORD', 'admin'),
+                        database=prof['db']
+                    )
+                except Exception as e:
+                    LOGGER.warning(f"Could not create InfluxDB client for {conn_key}: {e}")
+                    continue
+            
+            client = clients[conn_key]
+            where_parts = [f"time >= '{start_str}'", f"time <= '{stop_str}'"]
+            for f in prof['filters']:
+                where_parts.append(f"\"{f['tag']}\"='{f['value']}'")
+            where_clause = " AND ".join(where_parts)
+
+            query = f'SELECT "{prof["field"]}" FROM "{prof["measurement"]}" WHERE {where_clause}'
+            try:
+                result = client.query(query)
+                points_found = 0
+                for point in result.get_points():
+                    raw_val = point.get(prof['field'])
+                    if raw_val is None: continue
+                    dt = datetime.fromisoformat(point['time'].replace('Z', '+00:00'))
+                    data_dict[esdl_id][dt] = float(raw_val) * prof['multiplier']
+                    points_found += 1
+                LOGGER.info(f"Pre-fetched {points_found} {profile_key} points for {esdl_id}.")
+            except Exception as e:
+                LOGGER.warning(f"InfluxDB pre-fetch failed for {esdl_id} ({profile_key}): {e}")
+
+    def _get_background_load_w(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
         hour_key = t.replace(minute=0, second=0, microsecond=0)
         
-        if hour_key in self.background_load_data:
-            return self.background_load_data[hour_key]
+        asset_data = self.background_load_data.get(esdl_id, {})
+        if hour_key in asset_data:
+            return asset_data[hour_key]
         
         # Stochastic fallback: Assume transformer is 30% loaded on average
         # Mean 30% of 5MW = 1.5MW
         return 1_500_000.0 * (1.0 + 0.2 * random.gauss(0, 1))
 
-    def _get_carbon_intensity_val(self, t):
+    def _get_carbon_intensity_val(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
         # Match against exact 15-min entries or floor to nearest 15
         key = t.replace(second=0, microsecond=0)
         
-        if key in self.carbon_intensity_data:
-            return self.carbon_intensity_data[key]
+        asset_data = self.carbon_intensity_data.get(esdl_id, {})
+        if key in asset_data:
+            return asset_data[key]
         
         # Fallback if specific minute not found: check hourly key
         hour_key = key.replace(minute=0)
-        if hour_key in self.carbon_intensity_data:
-            return self.carbon_intensity_data[hour_key]
+        if hour_key in asset_data:
+            return asset_data[hour_key]
 
         # Final fallback: Random 250-400 range
         return 250.0 + 150.0 * random.random()
@@ -184,17 +254,17 @@ class Powerplantservice(PowerplantserviceBase):
         params = self.plant_parameters.get(esdl_id)
         if not params: return PlantDispatchOutput(0.0, 0.0, 250.0)
 
-        bg_load_w = self._get_background_load_w(simulation_time)
+        bg_load_w = self._get_background_load_w(simulation_time, esdl_id)
         
         # Available headroom for the datacenter
         current_max_w = max(0.0, params["capacity_w"] - bg_load_w)
-        current_min_w = max(0.0, params["min_load_w"] - bg_load_w)
+        current_min_w = params["min_load_w"] - bg_load_w
         
         actual_power_w = max(min(requested_power_w, current_max_w), current_min_w)
         delivered_power_w = actual_power_w * params["efficiency"]
 
         safe_limit_w = current_max_w 
-        ci_val = self._get_carbon_intensity_val(simulation_time)
+        ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
 
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Power_W", simulation_time, delivered_power_w)
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Power_Limit_W", simulation_time, safe_limit_w)
@@ -218,11 +288,11 @@ class Powerplantservice(PowerplantserviceBase):
 
         for i in range(96): # 15-min steps for 24h
             t = start_hour + timedelta(minutes=15 * i)
-            bg = self._get_background_load_w(t)
+            bg = self._get_background_load_w(t, esdl_id)
             
             limit_w = max(0.0, base_cap - bg)
-            min_w = max(0.0, base_min - bg)
-            ci = self._get_carbon_intensity_val(t)
+            min_w = base_min - bg
+            ci = self._get_carbon_intensity_val(t, esdl_id)
 
             ts = t.isoformat()
             p_lim.append({"time": ts, "value": round(limit_w, 1)})

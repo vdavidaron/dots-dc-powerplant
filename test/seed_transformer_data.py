@@ -25,8 +25,8 @@ client.create_database(database_name)
 csv_file_path = "HSMS_station.csv"
 target_year_column = "Jaar1"
 measurement_name = "transformer_background"
-# MATCH THIS TO YOUR POWERPLANT ID IN THE ESDL
-esdl_id = "e4a6bb69-dd94-43df-95ec-58a1b63ffc75" 
+asset_name = "Grid Connection" # Using Name instead of ID for stability
+
 
 # Adjust the year to match your simulation start year
 simulation_start_year = 2023
@@ -55,7 +55,7 @@ try:
                     "measurement": measurement_name,
                     "time": t.strftime('%Y-%m-%dT%H:%M:%SZ'),
                     "tags": {
-                        "esdl_id": esdl_id
+                        "name": asset_name
                     },
                     "fields": {
                         "background_w": clean_value
@@ -68,7 +68,7 @@ try:
     # --- 4. WRITE TO DATABASE ---
     print(f"Prepared {len(data_points)} points. Writing to InfluxDB...")
     client.write_points(data_points, batch_size=1000)
-    print(f"✅ Successfully saved data with tag esdl_id='{esdl_id}'")
+    print(f"✅ Successfully saved data with tag name='{asset_name}'")
 
 except FileNotFoundError:
     print(f"❌ Error: Could not find '{csv_file_path}'.")

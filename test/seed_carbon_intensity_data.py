@@ -26,8 +26,7 @@ client.create_database(database_name)
 
 # --- 2. CONFIGURATION ---
 measurement_name = "carbon_intensity"
-# MATCH THIS TO YOUR POWERPLANT ID IN THE ESDL
-esdl_id = "e4a6bb69-dd94-43df-95ec-58a1b63ffc75" 
+asset_name = "Grid Connection" # Using Name instead of ID for stability
 
 # API Configuration
 API_TOKEN = os.getenv("ELECTRICITYMAPS_API_TOKEN")
@@ -87,7 +86,7 @@ while current_start < end_date:
                 "measurement": measurement_name,
                 "time": t_str,
                 "tags": {
-                    "esdl_id": esdl_id,
+                    "name": asset_name,
                     "zone": ZONE
                 },
                 "fields": {
