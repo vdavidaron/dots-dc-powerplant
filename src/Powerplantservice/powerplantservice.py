@@ -1,9 +1,9 @@
+from datetime import datetime, timedelta, timezone
 import os
 import json
 import random
 import logging
 import math
-from datetime import datetime, timedelta, timezone
 from influxdb import InfluxDBClient
 
 from esdl import esdl
