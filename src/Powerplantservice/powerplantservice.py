@@ -200,59 +200,36 @@ class Powerplantservice(PowerplantserviceBase):
         # Final fallback: Random 250-400 range
         return 250.0 + 150.0 * random.random()
 
-    def _register_manual_subs_with_handle(self, fed_handle):
-        """Called by framework patch to register manual subs safely."""
-        if self._manual_subs_registered: return
+    def plant_state(self, param_dict: dict, simulation_time: datetime, time_step_number: TimeStepInformation, esdl_id: EsdlId, energy_system: esdl.EnergySystem):
+        params = self.plant_parameters.get(esdl_id)
+        if not params: return PlantDispatchOutput(0.0, 0.0, 250.0)
 
-        for esdl_id in self.simulator_configuration.esdl_ids:
-            esdl_plant = self.esdl_obj_mapping.get(esdl_id)
-            network_id = None
-            if esdl_plant:
-                for port in esdl_plant.port:
-                    for connected_port in port.connectedTo:
-                        asset = connected_port.eContainer()
-                        if type(asset).__name__ == "ElectricityNetwork":
-                            network_id = asset.id
-                            break
-                    if network_id: break
-            
-            if network_id:
-                key = f"ElectricityNetwork/grid_allocation_w/{network_id}"
-                LOGGER.info(f"Manual registration: {key}")
-                self.manual_subs[esdl_id] = h.helicsFederateRegisterSubscription(fed_handle, key, "W")
-            else:
-                LOGGER.warning(f"Connected ElectricityNetwork not found for {esdl_id}")
+        bg_load_w = self._get_background_load_w(simulation_time, esdl_id)
         
-        self._manual_subs_registered = True
+        # Available headroom for the datacenter
+        current_max_w = max(0.0, params["capacity_w"] - bg_load_w)
+        
+        safe_limit_w = current_max_w 
+        ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
+
+        # Store these locally to avoid recalculation if needed, or just publish
+        actual_power_w = getattr(self, "last_actual_power_w", {}).get(esdl_id, 0.0)
+
+        return PlantDispatchOutput(
+            actual_power_w=actual_power_w,
+            actual_power_limit_ID=safe_limit_w,
+            actual_carbon_intensity_ID=ci_val
+        )
 
     def plant_dispatch(self, param_dict: dict, simulation_time: datetime, time_step_number: TimeStepInformation, esdl_id: EsdlId, energy_system: esdl.EnergySystem):
-        # ── 1. Lazy registration on first step (if not already handled by framework patch) ──
-        if not self._manual_subs_registered:
-            if hasattr(self, 'value_federate'):
-                self._register_manual_subs_with_handle(self.value_federate)
-            else:
-                # Unit test path
-                try:
-                    fed_name = f"{self.simulator_configuration.model_id}/plant_dispatch"
-                    fed_handle = h.helicsGetFederateByName(fed_name)
-                    self._register_manual_subs_with_handle(fed_handle)
-                except:
-                    pass
-
-        # ── 2. READ inputs: Try formal param_dict first (unit tests), then manual sub (sim) ──
         requested_power_w = get_single_param_with_name(param_dict, "grid_allocation_w")
-        
         if requested_power_w is None:
-            sub = self.manual_subs.get(esdl_id)
-            if sub and h.helicsInputIsUpdated(sub):
-                requested_power_w = h.helicsInputGetDouble(sub)
-            else:
-                requested_power_w = 0.0
+            requested_power_w = 0.0
         else:
             requested_power_w = float(requested_power_w)
 
         params = self.plant_parameters.get(esdl_id)
-        if not params: return PlantDispatchOutput(0.0, 0.0, 250.0)
+        if not params: return {}
 
         bg_load_w = self._get_background_load_w(simulation_time, esdl_id)
         
@@ -266,16 +243,16 @@ class Powerplantservice(PowerplantserviceBase):
         safe_limit_w = current_max_w 
         ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
 
+        if not hasattr(self, "last_actual_power_w"):
+            self.last_actual_power_w = {}
+        self.last_actual_power_w[esdl_id] = delivered_power_w
+
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Power_W", simulation_time, delivered_power_w)
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Power_Limit_W", simulation_time, safe_limit_w)
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Carbon_Intensity", simulation_time, ci_val)
         self.influx_connector.set_time_step_data_point(esdl_id, "Mandated_Min_Power_W", simulation_time, current_min_w)
 
-        return PlantDispatchOutput(
-            actual_power_w=delivered_power_w,
-            actual_power_limit_ID=safe_limit_w,
-            actual_carbon_intensity_ID=ci_val
-        )
+        return {}
     
     def day_ahead_grid_driver(self, param_dict, simulation_time, time_step_number, esdl_id, energy_system):
         if simulation_time.tzinfo is None: simulation_time = simulation_time.replace(tzinfo=timezone.utc)

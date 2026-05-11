@@ -49,13 +49,10 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
             calculation_function=self.day_ahead_grid_driver
         )
         self.add_calculation(day_ahead_grid_driver_information)
-        # Calculation: plant_dispatch
-        self.plant_dispatch_period_seconds = 900
-        plant_dispatch_inputs = [
-            SubscriptionDescription(esdl_type="ElectricityNetwork", input_name="grid_allocation_w", input_unit="W", input_type=h.HelicsDataType.DOUBLE),
-        ]
-        plant_dispatch_outputs = [
-        
+        # Calculation: plant_state
+        self.plant_state_period_seconds = 900
+        plant_state_inputs = []
+        plant_state_outputs = [
             PublicationDescription(global_flag=True, 
                                     esdl_type="PowerPlant",
                                     output_name="actual_power_w",
@@ -72,6 +69,25 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
                                     output_unit="gCO2/kWh", 
                                     data_type=h.HelicsDataType.DOUBLE),
         ]
+        plant_state_information = HelicsCalculationInformation(
+            time_period_in_seconds=900,
+            offset=0, 
+            uninterruptible=False, 
+            wait_for_current_time_update=False, 
+            terminate_on_error=True, 
+            calculation_name="plant_state", 
+            inputs=plant_state_inputs, 
+            outputs=plant_state_outputs, 
+            calculation_function=self.plant_state
+        )
+        self.add_calculation(plant_state_information)
+
+        # Calculation: plant_dispatch
+        self.plant_dispatch_period_seconds = 900
+        plant_dispatch_inputs = [
+            SubscriptionDescription(esdl_type="ElectricityNetwork", input_name="grid_allocation_w", input_unit="W", input_type=h.HelicsDataType.DOUBLE),
+        ]
+        plant_dispatch_outputs = []
         plant_dispatch_information = HelicsCalculationInformation(
             time_period_in_seconds=900,
             offset=0, 
@@ -95,6 +111,8 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
     def day_ahead_grid_driver(self, param_dict : dict, simulation_time : datetime, time_step_number : TimeStepInformation, esdl_id : EsdlId, energy_system : EnergySystem):
         pass
     
+    def plant_state(self, param_dict : dict, simulation_time : datetime, time_step_number : TimeStepInformation, esdl_id : EsdlId, energy_system : EnergySystem):
+        pass
+
     def plant_dispatch(self, param_dict : dict, simulation_time : datetime, time_step_number : TimeStepInformation, esdl_id : EsdlId, energy_system : EnergySystem):
         pass
-    
