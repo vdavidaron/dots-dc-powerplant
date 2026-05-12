@@ -68,6 +68,11 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
                                     output_name="actual_carbon_intensity_ID",
                                     output_unit="gCO2/kWh", 
                                     data_type=h.HelicsDataType.DOUBLE),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="mandated_min_power_draw_ID",
+                                    output_unit="W", 
+                                    data_type=h.HelicsDataType.DOUBLE),
         ]
         plant_state_information = HelicsCalculationInformation(
             time_period_in_seconds=900,

@@ -55,6 +55,12 @@
                     "data_type": "DOUBLE",
                     "description": "Current carbon intensity of the grid.",
                     "unit": "gCO2/kWh"
+                },
+                {
+                    "name": "mandated_min_power_draw_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Mandate: positive = grid surplus to absorb, negative = min offtake obligation.",
+                    "unit": "W"
                 }
             ]
         },

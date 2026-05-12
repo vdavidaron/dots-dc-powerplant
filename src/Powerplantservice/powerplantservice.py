@@ -49,11 +49,13 @@ class Powerplantservice(PowerplantserviceBase):
         self.manual_subs = {}
         self._manual_subs_registered = False
 
-        # --- FIX: Set offset for day_ahead_grid_driver to run at t=1 ---
+        # --- FIX: Set offsets for correct HELICS sequencing ---
         for calc in self.calculations:
             if calc.helics_value_federate_info.calculation_name == "day_ahead_grid_driver":
                 calc.helics_value_federate_info.offset = 1
                 LOGGER.info("Adjusted day_ahead_grid_driver offset to 1s for early publication.")
+            elif calc.helics_value_federate_info.calculation_name == "plant_dispatch":
+                calc.helics_value_federate_info.offset = 20
 
     def init_calculation_service(self, energy_system: esdl.EnergySystem):
         super().init_calculation_service(energy_system)
@@ -179,9 +181,15 @@ class Powerplantservice(PowerplantserviceBase):
         if hour_key in asset_data:
             return asset_data[hour_key]
         
-        # Stochastic fallback: Assume transformer is 30% loaded on average
-        # Mean 30% of 5MW = 1.5MW
-        return 1_500_000.0 * (1.0 + 0.2 * random.gauss(0, 1))
+        # Deterministic fallback: Assume transformer is loaded on average
+        # Peak load in evening (around 18:00-20:00)
+        hour = t.hour + t.minute / 60.0
+        profile = 1.0 + 0.2 * math.sin(math.pi * (hour - 8.0) / 12.0)
+        
+        rng = random.Random(int(hour_key.timestamp()))
+        daily_noise = rng.uniform(-0.1, 0.1)
+        
+        return 1_500_000.0 * profile * (1.0 + daily_noise)
 
     def _get_carbon_intensity_val(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
@@ -197,28 +205,39 @@ class Powerplantservice(PowerplantserviceBase):
         if hour_key in asset_data:
             return asset_data[hour_key]
 
-        # Final fallback: Random 250-400 range
-        return 250.0 + 150.0 * random.random()
+        # Deterministic fallback: Smooth daily curve
+        # High CI at night, low CI at noon (solar effect)
+        hour = t.hour + t.minute / 60.0
+        return 250.0 + 100.0 * math.sin(math.pi * (hour + 6.0) / 12.0)
 
     def plant_state(self, param_dict: dict, simulation_time: datetime, time_step_number: TimeStepInformation, esdl_id: EsdlId, energy_system: esdl.EnergySystem):
         params = self.plant_parameters.get(esdl_id)
-        if not params: return PlantDispatchOutput(0.0, 0.0, 250.0)
+        if not params: return PlantDispatchOutput(0.0, 0.0, 250.0, 0.0)
 
         bg_load_w = self._get_background_load_w(simulation_time, esdl_id)
         
-        # Available headroom for the datacenter
+        # Available headroom for the datacenter (max import)
         current_max_w = max(0.0, params["capacity_w"] - bg_load_w)
+
+        # Mandate: positive = grid surplus the microgrid MUST absorb
+        #          negative = normal minimum offtake obligation
+        # Formula: min_load_w is the minimum grid import (can be negative = grid can export)
+        # When bg_load_w is negative (upstream renewables pushing in), min_w rises above zero.
+        current_min_w = params["min_load_w"] - bg_load_w
         
         safe_limit_w = current_max_w 
         ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
 
-        # Store these locally to avoid recalculation if needed, or just publish
+        # Store actual power for the next cycle (plant_dispatch runs same step)
         actual_power_w = getattr(self, "last_actual_power_w", {}).get(esdl_id, 0.0)
+
+        self.influx_connector.set_time_step_data_point(esdl_id, "Mandated_Min_Power_W", simulation_time, current_min_w)
 
         return PlantDispatchOutput(
             actual_power_w=actual_power_w,
             actual_power_limit_ID=safe_limit_w,
-            actual_carbon_intensity_ID=ci_val
+            actual_carbon_intensity_ID=ci_val,
+            mandated_min_power_draw_ID=current_min_w,
         )
 
     def plant_dispatch(self, param_dict: dict, simulation_time: datetime, time_step_number: TimeStepInformation, esdl_id: EsdlId, energy_system: esdl.EnergySystem):

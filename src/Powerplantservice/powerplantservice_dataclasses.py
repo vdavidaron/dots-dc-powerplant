@@ -12,4 +12,5 @@ class PlantDispatchOutput:
     actual_power_w : float | None = None
     actual_power_limit_ID : float | None = None
     actual_carbon_intensity_ID : float | None = None
+    mandated_min_power_draw_ID : float | None = None
 
