@@ -13,38 +13,30 @@
             "outputs": [
                 {
                     "name": "power_limit_plan_DA",
-                    "data_type": "STRING",
+                    "data_type": "VECTOR",
                     "description": "JSON array of max limits.",
-                    "unit": "JSON"
+                    "unit": "VECTOR"
                 },
                 {
                     "name": "mandated_min_power_draw_DA",
-                    "data_type": "STRING",
+                    "data_type": "VECTOR",
                     "description": "JSON array of mandated power draws.",
-                    "unit": "JSON"
+                    "unit": "VECTOR"
                 },
                 {
                     "name": "carbon_intensity_plan_DA",
-                    "data_type": "STRING",
+                    "data_type": "VECTOR",
                     "description": "JSON array of expected carbon intensity.",
-                    "unit": "JSON"
+                    "unit": "VECTOR"
                 }
             ]
         },
         {
-            "name": "plant_dispatch",
-            "description": "Calculates real-time power limits and current carbon intensity. Calculates actual power supplied/absorbed based on network requests and capacity limits.",
+            "name": "plant_state",
+            "description": "Calculates real-time power limits and current carbon intensity.",
             "time_period_in_seconds": 900,
             "offset_in_seconds": 0,
-            "inputs": [
-                {
-                    "name": "grid_allocation_w",
-                    "esdl_type": "ElectricityNetwork",
-                    "data_type": "DOUBLE",
-                    "description": "Requested power from the EMS",
-                    "unit": "W"
-                }
-            ],
+            "inputs": [],
             "outputs": [
                 {
                     "name": "actual_power_w",
@@ -65,6 +57,22 @@
                     "unit": "gCO2/kWh"
                 }
             ]
+        },
+        {
+            "name": "plant_dispatch",
+            "description": "Consumes the grid allocation requested from the EMS.",
+            "time_period_in_seconds": 900,
+            "offset_in_seconds": 0,
+            "inputs": [
+                {
+                    "name": "grid_allocation_w",
+                    "esdl_type": "ElectricityNetwork",
+                    "data_type": "DOUBLE",
+                    "description": "Requested power from the EMS",
+                    "unit": "W"
+                }
+            ],
+            "outputs": []
         }
     ]
 }

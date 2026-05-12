@@ -271,24 +271,19 @@ class Powerplantservice(PowerplantserviceBase):
             min_w = base_min - bg
             ci = self._get_carbon_intensity_val(t, esdl_id)
 
-            ts = t.isoformat()
-            p_lim.append({"time": ts, "value": round(limit_w, 1)})
-            p_min.append({"time": ts, "value": round(min_w, 1)})
-            ci_plan.append({"time": ts, "value": round(ci, 1)})
-
-        res_lim = json.dumps(p_lim)
-        res_min = json.dumps(p_min)
-        res_ci = json.dumps(ci_plan)
+            p_lim.append(round(limit_w, 1))
+            p_min.append(round(min_w, 1))
+            ci_plan.append(round(ci, 1))
 
         # Log plan signals to InfluxDB for monitoring
-        self.influx_connector.set_time_step_data_point(esdl_id, "power_limit_plan_DA", simulation_time, res_lim)
-        self.influx_connector.set_time_step_data_point(esdl_id, "mandated_min_power_draw_DA", simulation_time, res_min)
-        self.influx_connector.set_time_step_data_point(esdl_id, "carbon_intensity_plan_DA", simulation_time, res_ci)
+        self.influx_connector.set_time_step_data_point(esdl_id, "power_limit_plan_DA", simulation_time, json.dumps(p_lim))
+        self.influx_connector.set_time_step_data_point(esdl_id, "mandated_min_power_draw_DA", simulation_time, json.dumps(p_min))
+        self.influx_connector.set_time_step_data_point(esdl_id, "carbon_intensity_plan_DA", simulation_time, json.dumps(ci_plan))
 
         return DayAheadGridDriverOutput(
-            power_limit_plan_DA=res_lim,
-            mandated_min_power_draw_DA=res_min,
-            carbon_intensity_plan_DA=res_ci
+            power_limit_plan_DA=p_lim,
+            mandated_min_power_draw_DA=p_min,
+            carbon_intensity_plan_DA=ci_plan
         )
     
 if __name__ == "__main__":

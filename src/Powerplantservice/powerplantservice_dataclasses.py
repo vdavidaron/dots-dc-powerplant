@@ -3,9 +3,9 @@ from typing import List
 
 @dataclass
 class DayAheadGridDriverOutput:
-    power_limit_plan_DA : str | None = None
-    mandated_min_power_draw_DA : str | None = None
-    carbon_intensity_plan_DA : str | None = None
+    power_limit_plan_DA : list[float] | None = None
+    mandated_min_power_draw_DA : list[float] | None = None
+    carbon_intensity_plan_DA : list[float] | None = None
 
 @dataclass
 class PlantDispatchOutput:
