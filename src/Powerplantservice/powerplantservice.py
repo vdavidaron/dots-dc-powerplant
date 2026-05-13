@@ -49,14 +49,6 @@ class Powerplantservice(PowerplantserviceBase):
         self.manual_subs = {}
         self._manual_subs_registered = False
 
-        # --- FIX: Set offsets for correct HELICS sequencing ---
-        for calc in self.calculations:
-            if calc.helics_value_federate_info.calculation_name == "day_ahead_grid_driver":
-                calc.helics_value_federate_info.offset = 1
-                LOGGER.info("Adjusted day_ahead_grid_driver offset to 1s for early publication.")
-            elif calc.helics_value_federate_info.calculation_name == "plant_dispatch":
-                calc.helics_value_federate_info.offset = 20
-
     def init_calculation_service(self, energy_system: esdl.EnergySystem):
         super().init_calculation_service(energy_system)
         LOGGER.info("Initializing Transformer Grid Monitor (Realistic v2.1)...")
