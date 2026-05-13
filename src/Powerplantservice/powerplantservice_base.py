@@ -36,6 +36,11 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
                                     output_name="carbon_intensity_plan_DA",
                                     output_unit="VECTOR", 
                                     data_type=h.HelicsDataType.VECTOR),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="electricity_price_plan_DA",
+                                    output_unit="VECTOR", 
+                                    data_type=h.HelicsDataType.VECTOR),
         ]
         day_ahead_grid_driver_information = HelicsCalculationInformation(
             time_period_in_seconds=86400,
@@ -72,6 +77,11 @@ class PowerplantserviceBase(HelicsSimulationExecutor):
                                     esdl_type="PowerPlant",
                                     output_name="mandated_min_power_draw_ID",
                                     output_unit="W", 
+                                    data_type=h.HelicsDataType.DOUBLE),
+            PublicationDescription(global_flag=True, 
+                                    esdl_type="PowerPlant",
+                                    output_name="actual_electricity_price_ID",
+                                    output_unit="EUR/MWh",
                                     data_type=h.HelicsDataType.DOUBLE),
         ]
         plant_state_information = HelicsCalculationInformation(

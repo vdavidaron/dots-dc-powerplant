@@ -6,6 +6,7 @@ class DayAheadGridDriverOutput:
     power_limit_plan_DA : list[float] | None = None
     mandated_min_power_draw_DA : list[float] | None = None
     carbon_intensity_plan_DA : list[float] | None = None
+    electricity_price_plan_DA : list[float] | None = None
 
 @dataclass
 class PlantDispatchOutput:
@@ -13,4 +14,5 @@ class PlantDispatchOutput:
     actual_power_limit_ID : float | None = None
     actual_carbon_intensity_ID : float | None = None
     mandated_min_power_draw_ID : float | None = None
+    actual_electricity_price_ID : float | None = None
 

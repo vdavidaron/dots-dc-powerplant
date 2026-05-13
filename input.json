@@ -28,6 +28,12 @@
                     "data_type": "VECTOR",
                     "description": "JSON array of expected carbon intensity.",
                     "unit": "VECTOR"
+                },
+                {
+                    "name": "electricity_price_plan_DA",
+                    "data_type": "VECTOR",
+                    "description": "JSON array of expected electricity price.",
+                    "unit": "VECTOR"
                 }
             ]
         },
@@ -55,6 +61,12 @@
                     "data_type": "DOUBLE",
                     "description": "Current carbon intensity of the grid.",
                     "unit": "gCO2/kWh"
+                },
+                {
+                    "name": "actual_electricity_price_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current electricity price.",
+                    "unit": "EUR/MWh"
                 },
                 {
                     "name": "mandated_min_power_draw_ID",

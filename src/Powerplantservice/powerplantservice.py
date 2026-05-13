@@ -44,6 +44,7 @@ class Powerplantservice(PowerplantserviceBase):
         super().__init__()
         self.background_load_data = {}  # { esdl_id: { dt : load_value_in_W } }
         self.carbon_intensity_data = {} # { esdl_id: { dt : gCO2eq/kWh } }
+        self.price_data = {} # { esdl_id: { dt : price_in_EUR/MWh } }
         self.plant_parameters = {} 
         self.name_to_id = {}
         self.manual_subs = {}
@@ -77,6 +78,7 @@ class Powerplantservice(PowerplantserviceBase):
             profiles = _extract_influxdb_profiles(esdl_plant) if esdl_plant else []
             bg_prof = next((p for p in profiles if p.field == 'background_w'), None)
             carbon_prof = next((p for p in profiles if p.field == 'carbon_intensity'), None)
+            price_prof = next((p for p in profiles if p.field == 'price'), None)
                     
             self.plant_parameters[esdl_id] = {
                 "capacity_w": capacity_w,
@@ -84,21 +86,27 @@ class Powerplantservice(PowerplantserviceBase):
                 "efficiency": efficiency,
                 "name": asset_name,
                 "bg_prof": self._parse_profile(bg_prof, asset_name, 'transformer_background', 'background_w'),
-                "carbon_prof": self._parse_profile(carbon_prof, asset_name, 'carbon_intensity', 'carbon_intensity')
+                "carbon_prof": self._parse_profile(carbon_prof, asset_name, 'carbon_intensity', 'carbon_intensity'),
+                "price_prof": self._parse_profile(price_prof, asset_name, 'price', 'price')
             }
             self.background_load_data[esdl_id] = {}
             self.carbon_intensity_data[esdl_id] = {}
+            self.price_data[esdl_id] = {}
             LOGGER.info(f"[ESDL] Grid {esdl_id} ('{asset_name}'): {capacity_w/1e6:.1f}MW cap, {min_load_w/1e6:.1f}MW min")
             if bg_prof: LOGGER.info(f"[ESDL Profile] '{asset_name}' (Background) -> host={self.plant_parameters[esdl_id]['bg_prof']['host']}")
             if carbon_prof: LOGGER.info(f"[ESDL Profile] '{asset_name}' (Carbon) -> host={self.plant_parameters[esdl_id]['carbon_prof']['host']}")
+            if price_prof: LOGGER.info(f"[ESDL Profile] '{asset_name}' (Price) -> host={self.plant_parameters[esdl_id]['price_prof']['host']}")
         
         self._prefetch_data('bg_prof', self.background_load_data)
         self._prefetch_data('carbon_prof', self.carbon_intensity_data)
+        self._prefetch_data('price_prof', self.price_data)
         
         if not any(self.background_load_data.values()):
             LOGGER.warning("No background load found. Using stochastic model.")
         if not any(self.carbon_intensity_data.values()):
             LOGGER.warning("No carbon intensity data found. Using fallback values.")
+        if not any(self.price_data.values()):
+            LOGGER.warning("No price data found. Using fallback values.")
 
     def _parse_profile(self, profile, default_name, default_meas, default_field):
         if profile:
@@ -202,6 +210,25 @@ class Powerplantservice(PowerplantserviceBase):
         hour = t.hour + t.minute / 60.0
         return 250.0 + 100.0 * math.sin(math.pi * (hour + 6.0) / 12.0)
 
+    def _get_price_val(self, t, esdl_id):
+        if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
+        # Match against exact 15-min entries or floor to nearest 15
+        key = t.replace(second=0, microsecond=0)
+        
+        asset_data = self.price_data.get(esdl_id, {})
+        if key in asset_data:
+            return asset_data[key]
+        
+        # Fallback if specific minute not found: check hourly key
+        hour_key = key.replace(minute=0)
+        if hour_key in asset_data:
+            return asset_data[hour_key]
+
+        # Deterministic fallback: Smooth daily curve
+        # High CI at night, low CI at noon (solar effect)
+        hour = t.hour + t.minute / 60.0
+        return 50.0 + 30.0 * math.sin(math.pi * (hour - 8.0) / 12.0)
+
     def plant_state(self, param_dict: dict, simulation_time: datetime, time_step_number: TimeStepInformation, esdl_id: EsdlId, energy_system: esdl.EnergySystem):
         params = self.plant_parameters.get(esdl_id)
         if not params: return PlantDispatchOutput(0.0, 0.0, 250.0, 0.0)
@@ -222,14 +249,17 @@ class Powerplantservice(PowerplantserviceBase):
 
         # Store actual power for the next cycle (plant_dispatch runs same step)
         actual_power_w = getattr(self, "last_actual_power_w", {}).get(esdl_id, 0.0)
+        price = self._get_price_val(simulation_time, esdl_id)
 
         self.influx_connector.set_time_step_data_point(esdl_id, "Mandated_Min_Power_W", simulation_time, current_min_w)
+        self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Price_ID", simulation_time, price)
 
         return PlantDispatchOutput(
             actual_power_w=actual_power_w,
             actual_power_limit_ID=safe_limit_w,
             actual_carbon_intensity_ID=ci_val,
             mandated_min_power_draw_ID=current_min_w,
+            actual_electricity_price_ID=price,
         )
 
     def plant_dispatch(self, param_dict: dict, simulation_time: datetime, time_step_number: TimeStepInformation, esdl_id: EsdlId, energy_system: esdl.EnergySystem):
@@ -253,6 +283,7 @@ class Powerplantservice(PowerplantserviceBase):
 
         safe_limit_w = current_max_w 
         ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
+        price = self._get_price_val(simulation_time, esdl_id)
 
         if not hasattr(self, "last_actual_power_w"):
             self.last_actual_power_w = {}
@@ -261,7 +292,23 @@ class Powerplantservice(PowerplantserviceBase):
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Power_W", simulation_time, delivered_power_w)
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Power_Limit_W", simulation_time, safe_limit_w)
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Carbon_Intensity", simulation_time, ci_val)
+        self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Price_EUR_per_MWh", simulation_time, price)
         self.influx_connector.set_time_step_data_point(esdl_id, "Mandated_Min_Power_W", simulation_time, current_min_w)
+
+        # Cumulative grid-side counters (this plant's contribution only)
+        if not hasattr(self, "_cum"):
+            self._cum = {}
+        cum = self._cum.setdefault(esdl_id, {"energy_kwh": 0.0, "carbon_g": 0.0, "cost_eur": 0.0})
+        dt_h = 900.0 / 3600.0  # 15-min step
+        step_energy_kwh = (delivered_power_w / 1000.0) * dt_h  # signed (negative when soaking up)
+        cum["energy_kwh"] += step_energy_kwh
+        # Carbon and cost only apply to positive (imported) energy
+        if step_energy_kwh > 0:
+            cum["carbon_g"] += ci_val * step_energy_kwh
+            cum["cost_eur"] += price * step_energy_kwh / 1000.0  # price[EUR/MWh] × kWh / 1000
+        self.influx_connector.set_time_step_data_point(esdl_id, "Cumulative_Grid_Energy_kWh", simulation_time, cum["energy_kwh"])
+        self.influx_connector.set_time_step_data_point(esdl_id, "Cumulative_Grid_Carbon_g",  simulation_time, cum["carbon_g"])
+        self.influx_connector.set_time_step_data_point(esdl_id, "Cumulative_Grid_Cost_EUR",  simulation_time, cum["cost_eur"])
 
         return {}
     
@@ -269,7 +316,7 @@ class Powerplantservice(PowerplantserviceBase):
         if simulation_time.tzinfo is None: simulation_time = simulation_time.replace(tzinfo=timezone.utc)
         start_hour = simulation_time.replace(minute=0, second=0, microsecond=0)
 
-        p_lim, p_min, ci_plan = [], [], []
+        p_lim, p_min, ci_plan, price_plan = [], [], [], []
         params = self.plant_parameters.get(esdl_id)
         base_cap = params["capacity_w"] if params else 5_000_000.0
         base_min = params["min_load_w"] if params else -5_000_000.0
@@ -281,20 +328,24 @@ class Powerplantservice(PowerplantserviceBase):
             limit_w = max(0.0, base_cap - bg)
             min_w = base_min - bg
             ci = self._get_carbon_intensity_val(t, esdl_id)
+            price = self._get_price_val(t, esdl_id)
 
             p_lim.append(round(limit_w, 1))
             p_min.append(round(min_w, 1))
             ci_plan.append(round(ci, 1))
+            price_plan.append(round(price, 1))
 
         # Log plan signals to InfluxDB for monitoring
         self.influx_connector.set_time_step_data_point(esdl_id, "power_limit_plan_DA", simulation_time, json.dumps(p_lim))
         self.influx_connector.set_time_step_data_point(esdl_id, "mandated_min_power_draw_DA", simulation_time, json.dumps(p_min))
         self.influx_connector.set_time_step_data_point(esdl_id, "carbon_intensity_plan_DA", simulation_time, json.dumps(ci_plan))
+        self.influx_connector.set_time_step_data_point(esdl_id, "electricity_price_plan_DA", simulation_time, json.dumps(price_plan))
 
         return DayAheadGridDriverOutput(
             power_limit_plan_DA=p_lim,
             mandated_min_power_draw_DA=p_min,
-            carbon_intensity_plan_DA=ci_plan
+            carbon_intensity_plan_DA=ci_plan,
+            electricity_price_plan_DA=price_plan,
         )
     
 if __name__ == "__main__":
