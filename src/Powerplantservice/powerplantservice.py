@@ -4,7 +4,20 @@ import json
 import random
 import logging
 import math
+import requests
 from influxdb import InfluxDBClient
+
+# Bound the time any InfluxDB HTTP call can block this federate. Without it,
+# the dots_infrastructure connector's 100k-point auto-flush can stall the
+# calc body indefinitely if the database is slow or backpressured, which
+# in long simulations produces a deterministic federation-wide hang at
+# roughly the same wall-clock duration regardless of simulated start time.
+_orig_request = requests.Session.request
+def _patched_request(self, method, url, **kwargs):
+    if 'timeout' not in kwargs or kwargs['timeout'] is None:
+        kwargs['timeout'] = 5.0
+    return _orig_request(self, method, url, **kwargs)
+requests.Session.request = _patched_request
 
 from esdl import esdl
 import helics as h
@@ -53,7 +66,29 @@ class Powerplantservice(PowerplantserviceBase):
     def init_calculation_service(self, energy_system: esdl.EnergySystem):
         super().init_calculation_service(energy_system)
         LOGGER.info("Initializing Transformer Grid Monitor (Realistic v2.1)...")
-        
+
+        # 0. PARSE THE NETWORK-WIDE MANDATE TOGGLE
+        # When the ESDL's `enable_mandate` KPI on the ElectricityNetwork asset
+        # is False, the grid behaves as a strictly one-way import (no surplus
+        # absorption). min_load_w is forced to 0 below, so `current_min_w`
+        # never goes positive and `mandated_min_power_draw_ID` stays ≤ 0.
+        self._mandate_enabled = True
+        for obj in energy_system.eAllContents():
+            eClass = getattr(obj, "eClass", None)
+            if not eClass or eClass.name != "ElectricityNetwork":
+                continue
+            kpis = getattr(obj, "KPIs", None)
+            if kpis is None:
+                continue
+            for kpi in getattr(kpis, "kpi", []):
+                if getattr(kpi, "name", None) == "enable_mandate":
+                    try:
+                        self._mandate_enabled = bool(float(kpi.value))
+                    except (TypeError, ValueError):
+                        pass
+                    break
+        LOGGER.info(f"[Mandate] enable_mandate = {self._mandate_enabled}")
+
         # 1. PARSE ESDL
         for esdl_id in self.simulator_configuration.esdl_ids:
             # Default to 5MW if missing
@@ -74,6 +109,16 @@ class Powerplantservice(PowerplantserviceBase):
                     efficiency = float(esdl_plant.efficiency)
                 if getattr(esdl_plant, 'name', None):
                     asset_name = esdl_plant.name
+
+            # Honour the network-wide mandate toggle: when disabled, force the
+            # minimum-load floor to zero. The grid then behaves as a one-way
+            # import sink only, and the published `mandated_min_power_draw_ID`
+            # signal stays ≤ 0 for the entire run regardless of background load.
+            if not self._mandate_enabled:
+                LOGGER.info(
+                    f"[Mandate] disabled — overriding min_load_w {min_load_w/1e6:.1f}MW → 0 for {asset_name}"
+                )
+                min_load_w = 0.0
                     
             profiles = _extract_influxdb_profiles(esdl_plant) if esdl_plant else []
             bg_prof = next((p for p in profiles if p.field == 'background_w'), None)
@@ -176,34 +221,53 @@ class Powerplantservice(PowerplantserviceBase):
     def _get_background_load_w(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
         hour_key = t.replace(minute=0, second=0, microsecond=0)
-        
+
         asset_data = self.background_load_data.get(esdl_id, {})
         if hour_key in asset_data:
-            return asset_data[hour_key]
-        
+            val = asset_data[hour_key]
+            # Defensive sanitisation against malformed source data.
+            # The CSV / InfluxDB pre-fetch can deliver NaN, ±inf, or sentinel
+            # values from real-world transformer traces (DST artefacts, missing
+            # samples encoded as -1e9, etc.). Any non-finite value propagating
+            # into plant_state would publish inf/NaN over HELICS and crash the
+            # downstream federates that try to log it to InfluxDB (line protocol
+            # rejects non-finite numeric fields).
+            if math.isfinite(val):
+                # Clamp to ±2× transformer capacity to absorb stray extreme values.
+                params = self.plant_parameters.get(esdl_id)
+                cap = float(params["capacity_w"]) if params else 75_000_000.0
+                return max(-2.0 * cap, min(2.0 * cap, float(val)))
+            LOGGER.warning(
+                "[bg-load] non-finite value %r at %s for %s; using synthetic fallback",
+                val, hour_key, esdl_id,
+            )
+
         # Deterministic fallback: Assume transformer is loaded on average
         # Peak load in evening (around 18:00-20:00)
         hour = t.hour + t.minute / 60.0
         profile = 1.0 + 0.2 * math.sin(math.pi * (hour - 8.0) / 12.0)
-        
+
         rng = random.Random(int(hour_key.timestamp()))
         daily_noise = rng.uniform(-0.1, 0.1)
-        
+
         return 1_500_000.0 * profile * (1.0 + daily_noise)
 
     def _get_carbon_intensity_val(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
-        # Match against exact 15-min entries or floor to nearest 15
         key = t.replace(second=0, microsecond=0)
-        
+
         asset_data = self.carbon_intensity_data.get(esdl_id, {})
         if key in asset_data:
-            return asset_data[key]
-        
-        # Fallback if specific minute not found: check hourly key
+            val = asset_data[key]
+            if math.isfinite(val):
+                return max(0.0, min(2000.0, float(val)))
+            LOGGER.warning("[ci] non-finite value %r at %s for %s; using synthetic fallback", val, key, esdl_id)
+
         hour_key = key.replace(minute=0)
         if hour_key in asset_data:
-            return asset_data[hour_key]
+            val = asset_data[hour_key]
+            if math.isfinite(val):
+                return max(0.0, min(2000.0, float(val)))
 
         # Deterministic fallback: Smooth daily curve
         # High CI at night, low CI at noon (solar effect)
@@ -212,20 +276,23 @@ class Powerplantservice(PowerplantserviceBase):
 
     def _get_price_val(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
-        # Match against exact 15-min entries or floor to nearest 15
         key = t.replace(second=0, microsecond=0)
-        
+
         asset_data = self.price_data.get(esdl_id, {})
         if key in asset_data:
-            return asset_data[key]
-        
-        # Fallback if specific minute not found: check hourly key
+            val = asset_data[key]
+            if math.isfinite(val):
+                # Clamp to EPEX SPOT NL technical price range.
+                return max(-500.0, min(4000.0, float(val)))
+            LOGGER.warning("[price] non-finite value %r at %s for %s; using synthetic fallback", val, key, esdl_id)
+
         hour_key = key.replace(minute=0)
         if hour_key in asset_data:
-            return asset_data[hour_key]
+            val = asset_data[hour_key]
+            if math.isfinite(val):
+                return max(-500.0, min(4000.0, float(val)))
 
-        # Deterministic fallback: Smooth daily curve
-        # High CI at night, low CI at noon (solar effect)
+        # Deterministic fallback: smooth daily curve in EUR/MWh
         hour = t.hour + t.minute / 60.0
         return 50.0 + 30.0 * math.sin(math.pi * (hour - 8.0) / 12.0)
 
@@ -242,9 +309,14 @@ class Powerplantservice(PowerplantserviceBase):
         #          negative = normal minimum offtake obligation
         # Formula: min_load_w is the minimum grid import (can be negative = grid can export)
         # When bg_load_w is negative (upstream renewables pushing in), min_w rises above zero.
+        # If the network-wide `enable_mandate` toggle is off, the published
+        # mandate is clamped to ≤ 0 so the downstream LP and dispatch never
+        # see a positive surplus-absorption obligation.
         current_min_w = params["min_load_w"] - bg_load_w
-        
-        safe_limit_w = current_max_w 
+        if not self._mandate_enabled:
+            current_min_w = min(0.0, current_min_w)
+
+        safe_limit_w = current_max_w
         ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
 
         # Store actual power for the next cycle (plant_dispatch runs same step)
@@ -273,11 +345,13 @@ class Powerplantservice(PowerplantserviceBase):
         if not params: return {}
 
         bg_load_w = self._get_background_load_w(simulation_time, esdl_id)
-        
+
         # Available headroom for the datacenter
         current_max_w = max(0.0, params["capacity_w"] - bg_load_w)
         current_min_w = params["min_load_w"] - bg_load_w
-        
+        if not self._mandate_enabled:
+            current_min_w = min(0.0, current_min_w)
+
         actual_power_w = max(min(requested_power_w, current_max_w), current_min_w)
         delivered_power_w = actual_power_w * params["efficiency"]
 
@@ -310,6 +384,27 @@ class Powerplantservice(PowerplantserviceBase):
         self.influx_connector.set_time_step_data_point(esdl_id, "Cumulative_Grid_Carbon_g",  simulation_time, cum["carbon_g"])
         self.influx_connector.set_time_step_data_point(esdl_id, "Cumulative_Grid_Cost_EUR",  simulation_time, cum["cost_eur"])
 
+        # Periodic InfluxDB flush — see comment block at top of file.
+        # Without this the dots_infrastructure connector accumulates 100k points
+        # (~103 simulated days at this service's write rate) before doing a
+        # single huge bulk POST, which is the root cause of the long-simulation
+        # hang. Flushing once per simulated day keeps batches at ~1 000 rows.
+        if not hasattr(self, "_steps_since_flush"):
+            self._steps_since_flush = 0
+        self._steps_since_flush += 1
+        if self._steps_since_flush >= 96:   # 96 × 15 min = 1 simulated day
+            try:
+                if self.influx_connector.data_points:
+                    LOGGER.debug(
+                        "[Influx] Periodic flush: %d points",
+                        len(self.influx_connector.data_points),
+                    )
+                    self.influx_connector.write_output()
+                    self.influx_connector.data_points.clear()
+            except Exception as exc:
+                LOGGER.warning("[Influx] Periodic flush failed: %s — buffer retained", exc)
+            self._steps_since_flush = 0
+
         return {}
     
     def day_ahead_grid_driver(self, param_dict, simulation_time, time_step_number, esdl_id, energy_system):
@@ -324,9 +419,11 @@ class Powerplantservice(PowerplantserviceBase):
         for i in range(96): # 15-min steps for 24h
             t = start_hour + timedelta(minutes=15 * i)
             bg = self._get_background_load_w(t, esdl_id)
-            
+
             limit_w = max(0.0, base_cap - bg)
             min_w = base_min - bg
+            if not self._mandate_enabled:
+                min_w = min(0.0, min_w)
             ci = self._get_carbon_intensity_val(t, esdl_id)
             price = self._get_price_val(t, esdl_id)
 

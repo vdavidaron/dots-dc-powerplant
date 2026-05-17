@@ -6,8 +6,8 @@
     "calculations": [
         {
             "name": "day_ahead_grid_driver",
-            "description": "Publishes 24-hour DA plans once a day.",
-            "time_period_in_seconds": 86400,
+            "description": "Publishes 24-hour DA forecast vectors twice a day (midnight + noon) so the rolling-horizon LP can ingest EPEX SPOT day-2 prices that publish at noon.",
+            "time_period_in_seconds": 43200,
             "offset_in_seconds": 1,
             "inputs": [],
             "outputs": [
