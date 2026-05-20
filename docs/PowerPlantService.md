@@ -2,19 +2,36 @@
 
 # Calculation service for esdl_type PowerPlant:
 
-Simulates a power plant or grid connection acting as a dispatchable source/sink.
+Simulates external grid constraints and day-ahead signals.
 
 ## Calculations
 
-### plant_dispatch 
+### day_ahead_grid_driver 
 
-Calculates actual power supplied/absorbed based on network requests and capacity limits.
-#### Input parameters
-|Name            |esdl_type            |data_type            |unit            |description            |
-|----------------|---------------------|---------------------|----------------|-----------------------|
-|network_power_allocation_w|ElectricityNetwork|DOUBLE|W|Requested power from the network balancer|
+Publishes 24-hour DA plans once a day.
+#### Output values
+|Name             |data_type             |unit             |description             |
+|-----------------|----------------------|-----------------|------------------------|
+|power_limit_plan_DA|VECTOR|VECTOR|JSON array of max limits.|
+|mandated_min_power_draw_DA|VECTOR|VECTOR|JSON array of mandated power draws.|
+|carbon_intensity_plan_DA|VECTOR|VECTOR|JSON array of expected carbon intensity.|
+|electricity_price_plan_DA|VECTOR|VECTOR|JSON array of expected electricity price.|
+### plant_state 
+
+Calculates real-time power limits and current carbon intensity.
 #### Output values
 |Name             |data_type             |unit             |description             |
 |-----------------|----------------------|-----------------|------------------------|
 |actual_power_w|DOUBLE|W|The actual power supplied (positive) or absorbed (negative)|
+|actual_power_limit_ID|DOUBLE|W|Current hard limit of grid import.|
+|actual_carbon_intensity_ID|DOUBLE|gCO2/kWh|Current carbon intensity of the grid.|
+|actual_electricity_price_ID|DOUBLE|EUR/MWh|Current electricity price.|
+|mandated_min_power_draw_ID|DOUBLE|W|Mandate: positive = grid surplus to absorb, negative = min offtake obligation.|
+### plant_dispatch 
+
+Consumes the grid allocation requested from the EMS.
+#### Input parameters
+|Name            |esdl_type            |data_type            |unit            |description            |
+|----------------|---------------------|---------------------|----------------|-----------------------|
+|grid_allocation_w|ElectricityNetwork|DOUBLE|W|Requested power from the EMS|
 

@@ -1,31 +1,96 @@
 {
     "name": "PowerPlantService",
     "esdl_type": "PowerPlant",
-    "description": "Simulates a power plant or grid connection acting as a dispatchable source/sink.",
+    "description": "Simulates external grid constraints and day-ahead signals.",
     "relevant_links": [],
     "calculations": [
         {
-            "name": "plant_dispatch",
-            "description": "Calculates actual power supplied/absorbed based on network requests and capacity limits.",
+            "name": "day_ahead_grid_driver",
+            "description": "Publishes 24-hour DA forecast vectors twice a day (midnight + noon) so the rolling-horizon LP can ingest EPEX SPOT day-2 prices that publish at noon.",
+            "time_period_in_seconds": 43200,
+            "offset_in_seconds": 1,
+            "inputs": [],
+            "outputs": [
+                {
+                    "name": "power_limit_plan_DA",
+                    "data_type": "VECTOR",
+                    "description": "JSON array of max limits.",
+                    "unit": "VECTOR"
+                },
+                {
+                    "name": "mandated_min_power_draw_DA",
+                    "data_type": "VECTOR",
+                    "description": "JSON array of mandated power draws.",
+                    "unit": "VECTOR"
+                },
+                {
+                    "name": "carbon_intensity_plan_DA",
+                    "data_type": "VECTOR",
+                    "description": "JSON array of expected carbon intensity.",
+                    "unit": "VECTOR"
+                },
+                {
+                    "name": "electricity_price_plan_DA",
+                    "data_type": "VECTOR",
+                    "description": "JSON array of expected electricity price.",
+                    "unit": "VECTOR"
+                }
+            ]
+        },
+        {
+            "name": "plant_state",
+            "description": "Calculates real-time power limits and current carbon intensity.",
             "time_period_in_seconds": 900,
             "offset_in_seconds": 0,
-            "inputs": [
-                {
-                    "name": "network_power_allocation_w",
-                    "esdl_type": "ElectricityNetwork",
-                    "data_type": "DOUBLE",
-                    "description": "Requested power from the network balancer",
-                    "unit": "W"
-                }
-            ],
+            "inputs": [],
             "outputs": [
                 {
                     "name": "actual_power_w",
                     "data_type": "DOUBLE",
                     "description": "The actual power supplied (positive) or absorbed (negative)",
                     "unit": "W"
+                },
+                {
+                    "name": "actual_power_limit_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current hard limit of grid import.",
+                    "unit": "W"
+                },
+                {
+                    "name": "actual_carbon_intensity_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current carbon intensity of the grid.",
+                    "unit": "gCO2/kWh"
+                },
+                {
+                    "name": "actual_electricity_price_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current electricity price.",
+                    "unit": "EUR/MWh"
+                },
+                {
+                    "name": "mandated_min_power_draw_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Mandate: positive = grid surplus to absorb, negative = min offtake obligation.",
+                    "unit": "W"
                 }
             ]
+        },
+        {
+            "name": "plant_dispatch",
+            "description": "Consumes the grid allocation requested from the EMS.",
+            "time_period_in_seconds": 900,
+            "offset_in_seconds": 20,
+            "inputs": [
+                {
+                    "name": "grid_allocation_w",
+                    "esdl_type": "ElectricityNetwork",
+                    "data_type": "DOUBLE",
+                    "description": "Requested power from the EMS",
+                    "unit": "W"
+                }
+            ],
+            "outputs": []
         }
     ]
 }
