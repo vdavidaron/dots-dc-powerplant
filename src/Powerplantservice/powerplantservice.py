@@ -29,8 +29,6 @@ from esdl import EnergySystem
 from powerplantservice_base import PowerplantserviceBase
 from powerplantservice_dataclasses import DayAheadGridDriverOutput, PlantDispatchOutput
 
-LOGGER = logging.getLogger(__name__)
-
 def _extract_influxdb_profiles(asset):
     if not hasattr(asset, 'port'): return []
     profs = []
@@ -73,6 +71,7 @@ class Powerplantservice(PowerplantserviceBase):
         # absorption). min_load_w is forced to 0 below, so `current_min_w`
         # never goes positive and `mandated_min_power_draw_ID` stays ≤ 0.
         self._mandate_enabled = True
+        self.sim_seed = 42  # Monte-Carlo seed for stochastic fallbacks (ESDL KPI)
         for obj in energy_system.eAllContents():
             eClass = getattr(obj, "eClass", None)
             if not eClass or eClass.name != "ElectricityNetwork":
@@ -81,13 +80,18 @@ class Powerplantservice(PowerplantserviceBase):
             if kpis is None:
                 continue
             for kpi in getattr(kpis, "kpi", []):
-                if getattr(kpi, "name", None) == "enable_mandate":
+                name = getattr(kpi, "name", None)
+                if name == "enable_mandate":
                     try:
                         self._mandate_enabled = bool(float(kpi.value))
                     except (TypeError, ValueError):
                         pass
-                    break
-        LOGGER.info(f"[Mandate] enable_mandate = {self._mandate_enabled}")
+                elif name == "sim_seed":
+                    try:
+                        self.sim_seed = int(float(kpi.value))
+                    except (TypeError, ValueError):
+                        pass
+        LOGGER.info(f"[Mandate] enable_mandate = {self._mandate_enabled}; sim_seed = {self.sim_seed}")
 
         # 1. PARSE ESDL
         for esdl_id in self.simulator_configuration.esdl_ids:
@@ -247,7 +251,7 @@ class Powerplantservice(PowerplantserviceBase):
         hour = t.hour + t.minute / 60.0
         profile = 1.0 + 0.2 * math.sin(math.pi * (hour - 8.0) / 12.0)
 
-        rng = random.Random(int(hour_key.timestamp()))
+        rng = random.Random(f"{int(hour_key.timestamp())}:{self.sim_seed}")
         daily_noise = rng.uniform(-0.1, 0.1)
 
         return 1_500_000.0 * profile * (1.0 + daily_noise)
