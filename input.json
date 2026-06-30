@@ -30,6 +30,12 @@
                     "unit": "VECTOR"
                 },
                 {
+                    "name": "carbon_free_plan_DA",
+                    "data_type": "VECTOR",
+                    "description": "JSON array of expected grid carbon-free share [%].",
+                    "unit": "VECTOR"
+                },
+                {
                     "name": "electricity_price_plan_DA",
                     "data_type": "VECTOR",
                     "description": "JSON array of expected electricity price.",
@@ -61,6 +67,12 @@
                     "data_type": "DOUBLE",
                     "description": "Current carbon intensity of the grid.",
                     "unit": "gCO2/kWh"
+                },
+                {
+                    "name": "actual_carbon_free_pct_ID",
+                    "data_type": "DOUBLE",
+                    "description": "Current grid carbon-free energy share.",
+                    "unit": "%"
                 },
                 {
                     "name": "actual_electricity_price_ID",

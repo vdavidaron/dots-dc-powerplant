@@ -55,6 +55,7 @@ class Powerplantservice(PowerplantserviceBase):
         super().__init__()
         self.background_load_data = {}  # { esdl_id: { dt : load_value_in_W } }
         self.carbon_intensity_data = {} # { esdl_id: { dt : gCO2eq/kWh } }
+        self.carbon_free_data = {} # { esdl_id: { dt : carbon-free share [%] } }
         self.price_data = {} # { esdl_id: { dt : price_in_EUR/MWh } }
         self.plant_parameters = {} 
         self.name_to_id = {}
@@ -71,6 +72,12 @@ class Powerplantservice(PowerplantserviceBase):
         # absorption). min_load_w is forced to 0 below, so `current_min_w`
         # never goes positive and `mandated_min_power_draw_ID` stays ≤ 0.
         self._mandate_enabled = True
+        # Shared-transformer toggle. When True (default) the grid connection is a
+        # shared transformer: the DC's import headroom is `capacity - background`
+        # (other consumers on the same connection eat into it). When False the
+        # connection is a DEDICATED feeder — background is ignored, so the DC sees
+        # the full nameplate `capacity` and no surplus-absorption mandate.
+        self._shared_transformer = True
         self.sim_seed = 42  # Monte-Carlo seed for stochastic fallbacks (ESDL KPI)
         for obj in energy_system.eAllContents():
             eClass = getattr(obj, "eClass", None)
@@ -86,12 +93,18 @@ class Powerplantservice(PowerplantserviceBase):
                         self._mandate_enabled = bool(float(kpi.value))
                     except (TypeError, ValueError):
                         pass
+                elif name == "enable_shared_transformer":
+                    try:
+                        self._shared_transformer = bool(float(kpi.value))
+                    except (TypeError, ValueError):
+                        pass
                 elif name == "sim_seed":
                     try:
                         self.sim_seed = int(float(kpi.value))
                     except (TypeError, ValueError):
                         pass
-        LOGGER.info(f"[Mandate] enable_mandate = {self._mandate_enabled}; sim_seed = {self.sim_seed}")
+        LOGGER.info(f"[Mandate] enable_mandate = {self._mandate_enabled}; "
+                    f"shared_transformer = {self._shared_transformer}; sim_seed = {self.sim_seed}")
 
         # 1. PARSE ESDL
         for esdl_id in self.simulator_configuration.esdl_ids:
@@ -127,8 +140,9 @@ class Powerplantservice(PowerplantserviceBase):
             profiles = _extract_influxdb_profiles(esdl_plant) if esdl_plant else []
             bg_prof = next((p for p in profiles if p.field == 'background_w'), None)
             carbon_prof = next((p for p in profiles if p.field == 'carbon_intensity'), None)
+            cfe_prof = next((p for p in profiles if p.field == 'carbon_free_pct'), None)
             price_prof = next((p for p in profiles if p.field == 'price'), None)
-                    
+
             self.plant_parameters[esdl_id] = {
                 "capacity_w": capacity_w,
                 "min_load_w": min_load_w,
@@ -136,10 +150,12 @@ class Powerplantservice(PowerplantserviceBase):
                 "name": asset_name,
                 "bg_prof": self._parse_profile(bg_prof, asset_name, 'transformer_background', 'background_w'),
                 "carbon_prof": self._parse_profile(carbon_prof, asset_name, 'carbon_intensity', 'carbon_intensity'),
+                "cfe_prof": self._parse_profile(cfe_prof, asset_name, 'carbon_intensity', 'carbon_free_pct'),
                 "price_prof": self._parse_profile(price_prof, asset_name, 'price', 'price')
             }
             self.background_load_data[esdl_id] = {}
             self.carbon_intensity_data[esdl_id] = {}
+            self.carbon_free_data[esdl_id] = {}
             self.price_data[esdl_id] = {}
             LOGGER.info(f"[ESDL] Grid {esdl_id} ('{asset_name}'): {capacity_w/1e6:.1f}MW cap, {min_load_w/1e6:.1f}MW min")
             if bg_prof: LOGGER.info(f"[ESDL Profile] '{asset_name}' (Background) -> host={self.plant_parameters[esdl_id]['bg_prof']['host']}")
@@ -148,12 +164,15 @@ class Powerplantservice(PowerplantserviceBase):
         
         self._prefetch_data('bg_prof', self.background_load_data)
         self._prefetch_data('carbon_prof', self.carbon_intensity_data)
+        self._prefetch_data('cfe_prof', self.carbon_free_data)
         self._prefetch_data('price_prof', self.price_data)
-        
+
         if not any(self.background_load_data.values()):
             LOGGER.warning("No background load found. Using stochastic model.")
         if not any(self.carbon_intensity_data.values()):
             LOGGER.warning("No carbon intensity data found. Using fallback values.")
+        if not any(self.carbon_free_data.values()):
+            LOGGER.warning("No carbon-free-share data found. Using fallback values.")
         if not any(self.price_data.values()):
             LOGGER.warning("No price data found. Using fallback values.")
 
@@ -223,6 +242,10 @@ class Powerplantservice(PowerplantserviceBase):
                 LOGGER.warning(f"InfluxDB pre-fetch failed for {esdl_id} ({profile_key}): {e}")
 
     def _get_background_load_w(self, t, esdl_id):
+        # Dedicated feeder: no shared background load on the DC's connection, so
+        # the DC sees the full nameplate capacity as its import limit.
+        if not getattr(self, "_shared_transformer", True):
+            return 0.0
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
         hour_key = t.replace(minute=0, second=0, microsecond=0)
 
@@ -278,6 +301,30 @@ class Powerplantservice(PowerplantserviceBase):
         hour = t.hour + t.minute / 60.0
         return 250.0 + 100.0 * math.sin(math.pi * (hour + 6.0) / 12.0)
 
+    def _get_carbon_free_val(self, t, esdl_id):
+        """Grid carbon-free energy share [%], in [0, 100]. Mirrors
+        _get_carbon_intensity_val: exact-minute match, hourly fallback, then a
+        smooth synthetic daily curve (high CFE midday with solar)."""
+        if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
+        key = t.replace(second=0, microsecond=0)
+
+        asset_data = self.carbon_free_data.get(esdl_id, {})
+        if key in asset_data:
+            val = asset_data[key]
+            if math.isfinite(val):
+                return max(0.0, min(100.0, float(val)))
+            LOGGER.warning("[cfe] non-finite value %r at %s for %s; using synthetic fallback", val, key, esdl_id)
+
+        hour_key = key.replace(minute=0)
+        if hour_key in asset_data:
+            val = asset_data[hour_key]
+            if math.isfinite(val):
+                return max(0.0, min(100.0, float(val)))
+
+        # Deterministic fallback: more carbon-free around midday (solar), less at night.
+        hour = t.hour + t.minute / 60.0
+        return max(0.0, min(100.0, 45.0 - 25.0 * math.sin(math.pi * (hour + 6.0) / 12.0)))
+
     def _get_price_val(self, t, esdl_id):
         if t.tzinfo is None: t = t.replace(tzinfo=timezone.utc)
         key = t.replace(second=0, microsecond=0)
@@ -322,6 +369,7 @@ class Powerplantservice(PowerplantserviceBase):
 
         safe_limit_w = current_max_w
         ci_val = self._get_carbon_intensity_val(simulation_time, esdl_id)
+        cfe_val = self._get_carbon_free_val(simulation_time, esdl_id)
 
         # Store actual power for the next cycle (plant_dispatch runs same step)
         actual_power_w = getattr(self, "last_actual_power_w", {}).get(esdl_id, 0.0)
@@ -329,11 +377,13 @@ class Powerplantservice(PowerplantserviceBase):
 
         self.influx_connector.set_time_step_data_point(esdl_id, "Mandated_Min_Power_W", simulation_time, current_min_w)
         self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Price_ID", simulation_time, price)
+        self.influx_connector.set_time_step_data_point(esdl_id, "Actual_Carbon_Free_Pct", simulation_time, cfe_val)
 
         return PlantDispatchOutput(
             actual_power_w=actual_power_w,
             actual_power_limit_ID=safe_limit_w,
             actual_carbon_intensity_ID=ci_val,
+            actual_carbon_free_pct_ID=cfe_val,
             mandated_min_power_draw_ID=current_min_w,
             actual_electricity_price_ID=price,
         )
@@ -415,7 +465,7 @@ class Powerplantservice(PowerplantserviceBase):
         if simulation_time.tzinfo is None: simulation_time = simulation_time.replace(tzinfo=timezone.utc)
         start_hour = simulation_time.replace(minute=0, second=0, microsecond=0)
 
-        p_lim, p_min, ci_plan, price_plan = [], [], [], []
+        p_lim, p_min, ci_plan, cfe_plan, price_plan = [], [], [], [], []
         params = self.plant_parameters.get(esdl_id)
         base_cap = params["capacity_w"] if params else 5_000_000.0
         base_min = params["min_load_w"] if params else -5_000_000.0
@@ -429,23 +479,27 @@ class Powerplantservice(PowerplantserviceBase):
             if not self._mandate_enabled:
                 min_w = min(0.0, min_w)
             ci = self._get_carbon_intensity_val(t, esdl_id)
+            cfe = self._get_carbon_free_val(t, esdl_id)
             price = self._get_price_val(t, esdl_id)
 
             p_lim.append(round(limit_w, 1))
             p_min.append(round(min_w, 1))
             ci_plan.append(round(ci, 1))
+            cfe_plan.append(round(cfe, 2))
             price_plan.append(round(price, 1))
 
         # Log plan signals to InfluxDB for monitoring
         self.influx_connector.set_time_step_data_point(esdl_id, "power_limit_plan_DA", simulation_time, json.dumps(p_lim))
         self.influx_connector.set_time_step_data_point(esdl_id, "mandated_min_power_draw_DA", simulation_time, json.dumps(p_min))
         self.influx_connector.set_time_step_data_point(esdl_id, "carbon_intensity_plan_DA", simulation_time, json.dumps(ci_plan))
+        self.influx_connector.set_time_step_data_point(esdl_id, "carbon_free_plan_DA", simulation_time, json.dumps(cfe_plan))
         self.influx_connector.set_time_step_data_point(esdl_id, "electricity_price_plan_DA", simulation_time, json.dumps(price_plan))
 
         return DayAheadGridDriverOutput(
             power_limit_plan_DA=p_lim,
             mandated_min_power_draw_DA=p_min,
             carbon_intensity_plan_DA=ci_plan,
+            carbon_free_plan_DA=cfe_plan,
             electricity_price_plan_DA=price_plan,
         )
     
